@@ -23,6 +23,7 @@ def run_classification_stage(ctx: PipelineContext) -> PipelineContext:
         run_bracken,
         run_kraken,
         select_bracken_read_length,
+        write_empty_bracken_report,
     )
     from metaquest.io.data_loaders import load_bracken_report
     from metaquest.io.utils import split_interleaved
@@ -61,19 +62,11 @@ def run_classification_stage(ctx: PipelineContext) -> PipelineContext:
             f"No Bracken model for {observed_read_length} bp reads; "
             f"using the closest installed model ({bracken_read_length} bp)"
         )
-    logger.info(
-        "Running Bracken (level=%s, observed=%d, model=%d, threshold=%d)",
-        config.taxonomic_level,
-        observed_read_length,
-        bracken_read_length,
-        config.bracken_threshold,
-    )
     existing_kraken = output_dir / "kraken_report.txt"
     existing_bracken = output_dir / "bracken_report.tsv"
-    if ctx.resume and existing_kraken.is_file() and existing_bracken.is_file():
+    reuse = ctx.resume and existing_kraken.is_file() and existing_bracken.is_file()
+    if reuse:
         kraken_report = existing_kraken
-        bracken_file = existing_bracken
-        get_formatter().info("Reusing completed Kraken2 and Bracken results")
     else:
         logger.info("Running Kraken2 (threads=%d)", config.threads)
         try:
@@ -90,6 +83,22 @@ def run_classification_stage(ctx: PipelineContext) -> PipelineContext:
                 cause=e,
             ) from e
 
+    total_reads, kraken_classified_reads, unclassified_reads = parse_kraken_read_counts(kraken_report)
+    bracken_status = "completed"
+    if kraken_classified_reads == 0:
+        from metaquest.core.host_removal import count_fastq
+
+        if count_fastq(reads, paired=ctx.read_mode != "single") != total_reads:
+            raise ClassificationError("Kraken unclassified total disagrees with classification FASTQ input")
+        bracken_status = "skipped_no_classified_input"
+        get_formatter().info("Bracken skipped because Kraken2 classified no input")
+        bracken_file = existing_bracken if reuse else write_empty_bracken_report(output_dir)
+    elif reuse:
+        get_formatter().info("Reusing completed Kraken2 and Bracken results")
+        bracken_file = existing_bracken
+    else:
+        logger.info("Running Bracken (level=%s, observed=%d, model=%d, threshold=%d)",
+                    config.taxonomic_level, observed_read_length, bracken_read_length, config.bracken_threshold)
         try:
             bracken_file = run_bracken(
                 kraken_report,
@@ -106,16 +115,14 @@ def run_classification_stage(ctx: PipelineContext) -> PipelineContext:
 
     # Collect stats
     bracken_df = load_bracken_report(bracken_file)
+    if bracken_status == "skipped_no_classified_input" and not bracken_df.empty:
+        raise ClassificationError("Bracken profile contains taxa despite fully unclassified Kraken input")
     species_count = len(bracken_df)
     species_assigned_reads = (
         int(bracken_df["new_est_reads"].sum())
         if "new_est_reads" in bracken_df.columns
         else 0
     )
-    total_reads, kraken_classified_reads, unclassified_reads = parse_kraken_read_counts(
-        kraken_report
-    )
-
     ctx.classification = ClassificationResult(
         kraken_report=Path(kraken_report),
         bracken_file=Path(bracken_file),
@@ -126,6 +133,7 @@ def run_classification_stage(ctx: PipelineContext) -> PipelineContext:
         unclassified_reads=unclassified_reads,
         observed_read_length=observed_read_length,
         bracken_read_length=bracken_read_length,
+        bracken_status=bracken_status,
     )
 
     logger.info(

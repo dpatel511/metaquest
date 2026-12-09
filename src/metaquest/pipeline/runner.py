@@ -352,6 +352,7 @@ class PipelineRunner:
             metadata["tool_provenance"]["bracken_model_read_length"] = (
                 ctx.classification.bracken_read_length
             )
+            metadata["tool_provenance"]["bracken_status"] = ctx.classification.bracken_status
         host = (getattr(ctx, "preprocessing", None) or {}).get("host_removal")
         if host:
             metadata["tool_provenance"]["host_removal"] = host

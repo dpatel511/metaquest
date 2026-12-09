@@ -112,6 +112,7 @@ def write_methods(ctx, evidence, unit, level):
         "effective_settings": settings if settings is not None else asdict(config) if config else {},
         "observed_read_length_bp": ctx.classification.observed_read_length,
         "bracken_model_read_length_bp": ctx.classification.bracken_read_length,
+        "bracken_status": getattr(ctx.classification, "bracken_status", "completed"),
         "tool_versions": {name: provenance.get(name) for name in ("kraken2", "bracken")},
         "database": provenance.get("kraken_database"),
         "run_provenance": "analysis_metadata.json" if path.is_file() else None,
@@ -163,6 +164,8 @@ def evidence_html(output, taxonomy, prefix=""):
             "Database release": database.get("manifest", {}).get("release") or database.get("configured_release")}
     details = "".join(f"<tr><th>{html.escape(key)}</th><td>{html.escape(str(value)) if value is not None else 'not available'}</td></tr>"
                       for key, value in rows.items())
+    if methods.get("bracken_status") == "skipped_no_classified_input":
+        details += "<tr><th>Bracken abundance estimation</th><td>Skipped (no classified input)</td></tr>"
     notes = "".join(f"<li>{html.escape(note)}</li>" for note in methods["interpretation"])
     return (f"<p>Counts are {html.escape(taxonomy['count_unit'])}. Showing up to 50 taxa. "
             "Wide tables scroll horizontally. "

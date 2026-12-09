@@ -40,6 +40,7 @@ class ClassificationResult:
     unclassified_reads: int = 0
     observed_read_length: int = 0
     bracken_read_length: int = 0
+    bracken_status: str = "completed"
 
 
 @dataclass
