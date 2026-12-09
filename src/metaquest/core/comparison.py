@@ -56,7 +56,24 @@ def load_samples(path: Path, group_column: str | None = None) -> pd.DataFrame:
         raise ComparisonError(f"Sample sheet requires columns: {sorted(required)}")
     for column in required:
         samples[column] = samples[column].str.strip()
-        if (samples[column] == "").any():
+    study = samples
+    if "sample_role" in samples:
+        samples["sample_role"] = samples["sample_role"].str.strip()
+        if not samples["sample_role"].isin(("sample", "negative_control", "positive_control")).all():
+            raise ComparisonError("sample_role must be sample, negative_control or positive_control on every row")
+        study = samples.loc[samples["sample_role"] == "sample"]
+        for column in ("batch", "control_type"):
+            if column in samples:
+                samples[column] = samples[column].str.strip()
+        if "batch" in samples and (samples["batch"] == "").any():
+            raise ComparisonError("batch must be supplied on every row when using sample_role and a batch column")
+        if "control_type" in samples and (samples.loc[samples["sample_role"] == "negative_control", "control_type"] == "").any():
+            raise ComparisonError("control_type must be supplied for every negative control when the column is present")
+        if len(study) < 2:
+            raise ComparisonError("Comparison requires at least two study samples in addition to any technical controls")
+    for column in required:
+        values = samples[column] if column in ("sample_id", "result_dir") else study[column]
+        if (values == "").any():
             raise ComparisonError(f"Missing sample-sheet values in {column}")
     if "subject_id" in samples:
         samples["subject_id"] = samples["subject_id"].str.strip()
@@ -69,7 +86,7 @@ def load_samples(path: Path, group_column: str | None = None) -> pd.DataFrame:
     return samples.set_index("sample_id", drop=False)
 
 
-def _profile(root: Path, feature: str) -> tuple[pd.Series, dict, dict, Path]:
+def _profile(root: Path, feature: str, *, allow_zero: bool = False) -> tuple[pd.Series, dict, dict, Path]:
     metadata = _json(root / "analysis_metadata.json")
     summary = _json(root / "analysis_summary.json")
     if metadata.get("status") != "completed":
@@ -147,7 +164,7 @@ def _profile(root: Path, feature: str) -> tuple[pd.Series, dict, dict, Path]:
         total = math.fsum(numeric)
     except OverflowError as exc:
         raise ComparisonError(f"Profile total is not finite: {path}") from exc
-    if total <= 0:
+    if total == 0 and not allow_zero:
         raise ComparisonError(f"Profile must have a positive total: {path}")
     if feature == "taxonomy":
         if not (numeric == np.floor(numeric)).all():
@@ -157,7 +174,7 @@ def _profile(root: Path, feature: str) -> tuple[pd.Series, dict, dict, Path]:
                                             ("species_assigned", "kraken_classified", "total_input"))
         counts = (assigned, classified, input_total)
         if (any(not isinstance(value, (int, float)) or not math.isfinite(value) for value in counts)
-                or not 0 < total == assigned <= classified <= input_total):
+                or not 0 <= total == assigned <= classified <= input_total or input_total <= 0):
             raise ComparisonError(f"Taxonomy counts disagree with summary: {path}")
     identity["preprocessor"] = provenance.get("fastp") if preprocessing["enabled"] else "not_run"
     if identity.get("count_unit") not in ("reads", "fragments"):
@@ -289,6 +306,48 @@ def group_tests(
     }
 
 
+def _negative_control_evidence(samples, profiles, labels, qc, count_unit):
+    """Count reported detections within each declared batch and blank type."""
+    columns = ["batch", "control_type", "taxonomy_id", "label", "count_unit",
+               "negative_controls_detected", "negative_controls_profiled",
+               "study_samples_detected", "study_samples_profiled",
+               "max_negative_control_count", "max_study_sample_count",
+               "max_negative_control_fraction_all_input", "max_study_sample_fraction_all_input"]
+    totals = qc.set_index("sample_id")["total_input"]
+    rows, strata = [], []
+    batches = samples.groupby("batch", sort=False) if "batch" in samples else [(None, samples)]
+    for batch, subset in batches:
+        study_ids = subset.index[subset["sample_role"] == "sample"]
+        negatives = subset.loc[subset["sample_role"] == "negative_control"]
+        types = (negatives.groupby("control_type", sort=False)
+                 if "control_type" in negatives and not negatives.empty else [(None, negatives)])
+        for control_type, controls in types:
+            taxa = set().union(*(profiles[sid].index[profiles[sid] > 0] for sid in controls.index))
+            status = "no_negative_controls" if controls.empty else "taxa_reported" if taxa else "no_taxa_reported"
+            strata.append({"batch": batch, "control_type": control_type, "status": status,
+                           "study_samples_profiled": len(study_ids), "negative_controls_profiled": len(controls),
+                           "taxa_reported": len(taxa)})
+            for taxon in sorted(taxa):
+                controls_counts = [int(profiles[sid].get(taxon, 0)) for sid in controls.index]
+                study_counts = [int(profiles[sid].get(taxon, 0)) for sid in study_ids]
+                rows.append((batch, control_type, taxon, labels[taxon], count_unit,
+                             sum(count > 0 for count in controls_counts), len(controls_counts),
+                             sum(count > 0 for count in study_counts), len(study_counts),
+                             max(controls_counts), max(study_counts, default=None),
+                             max(count / totals[sid] for sid, count in zip(controls.index, controls_counts)),
+                             max((count / totals[sid] for sid, count in zip(study_ids, study_counts)), default=None)))
+    report = pd.DataFrame(rows, columns=columns)
+    report["max_study_sample_count"] = report["max_study_sample_count"].astype("Int64")
+    return report, {
+        "schema_version": 1, "table": "control_taxa.tsv", "strata": strata,
+        "excluded_from_study": samples.index[samples["sample_role"] != "sample"].tolist(),
+        "detection": "Positive Bracken estimated count at the configured rank and threshold",
+        "fraction_denominator": "All input to classification per profile, including unclassified counts",
+        "interpretation": "Review detections in context. A blank hit alone does not establish contamination. "
+                          "Batch and control type are descriptive strata. No contaminant test or filtering is applied.",
+    }
+
+
 def run_comparison(
     sample_sheet: Path, output_dir: Path, *, feature: str = "taxonomy",
     group_column: str | None = None, test: str | None = None,
@@ -298,23 +357,33 @@ def run_comparison(
     if feature not in ("taxonomy", "COG", "KO", "EC", "GO"):
         raise ComparisonError("Feature must be taxonomy, COG, KO, EC or GO")
     samples = load_samples(sample_sheet, group_column)
+    roles_declared = "sample_role" in samples
+    study_samples = samples.loc[samples["sample_role"] == "sample"] if roles_declared else samples
+    has_controls = len(study_samples) != len(samples)
+    if has_controls and feature != "taxonomy":
+        raise ComparisonError("Technical controls require --feature taxonomy")
     profiles, labels, qc, fingerprints = {}, {}, [], []
     identity = None
     seen_inputs = set()
     for sample_id, sample in samples.iterrows():
-        series, names, details, source = _profile(Path(sample["result_dir"]), feature)
+        included = sample_id in study_samples.index
+        series, names, details, source = _profile(Path(sample["result_dir"]), feature, allow_zero=not included)
         if identity is None:
             identity = details["identity"]
         elif identity != details["identity"]:
             raise ComparisonError(f"Incompatible database, tool versions or analysis settings for sample {sample_id}")
         metadata, summary = details["metadata"], details["summary"]
         input_hashes = [item.get("sha256") or "" for item in metadata.get("input_files", [])]
-        if test and (not input_hashes or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value) for value in input_hashes)):
-            raise ComparisonError(f"Complete SHA-256 input checksums required for formal comparison: {sample_id}")
-        canonical_hashes = {value.lower() for value in input_hashes}
-        if test and (len(canonical_hashes) != len(input_hashes) or canonical_hashes & seen_inputs):
-            raise ComparisonError("Duplicate input data cannot be treated as independent biological replicates")
-        seen_inputs.update(canonical_hashes)
+        if test or has_controls:
+            purpose = "cohort control QC" if has_controls else "formal comparison"
+            if not input_hashes or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value) for value in input_hashes):
+                raise ComparisonError(f"Complete SHA-256 input checksums required for {purpose}: {sample_id}")
+            canonical_hashes = {value.lower() for value in input_hashes}
+            if len(canonical_hashes) != len(input_hashes) or canonical_hashes & seen_inputs:
+                if has_controls:
+                    raise ComparisonError("Duplicate input data cannot be counted twice in cohort control QC")
+                raise ComparisonError("Duplicate input data cannot be treated as independent biological replicates")
+            seen_inputs.update(canonical_hashes)
         profiles[sample_id] = series
         if any(key in labels and labels[key] != value for key, value in names.items()):
             raise ComparisonError(f"Conflicting feature labels for sample {sample_id}")
@@ -327,18 +396,25 @@ def run_comparison(
             "assembly_n50": summary.get("assembly", {}).get("n50"),
             "mapping_rate": abundance.get("mapping_rate"), "gene_assignment_rate": abundance.get("gene_assignment_rate"),
         })
+        if roles_declared:
+            qc[-1].update({key: sample[key] for key in ("sample_role", "batch", "control_type") if key in samples})
+            qc[-1]["included_in_study"] = included
         fingerprints.append({"sample_id": sample_id, "source": str(source), "sha256": _sha256(source),
                              "metadata_sha256": _sha256(Path(sample["result_dir"]) / "analysis_metadata.json")})
-    matrix = pd.DataFrame.from_dict(profiles, orient="index").fillna(0).sort_index(axis=1)
-    matrix = matrix.loc[samples.index]
+    matrix = pd.DataFrame.from_dict({sid: profiles[sid] for sid in study_samples.index}, orient="index").fillna(0).sort_index(axis=1)
+    matrix = matrix.loc[study_samples.index]
     relative = matrix.div(matrix.sum(axis=1), axis=0)
     statistics, method = None, {"method": "descriptive only"}
     if test:
         if test != "clr-mannwhitney" or not group_column or reference_group is None or pseudocount is None:
             raise ComparisonError("Formal comparisons require --test clr-mannwhitney, --group-column, --reference-group and --pseudocount")
-        statistics, method = group_tests(relative, samples, group_column=group_column,
+        statistics, method = group_tests(relative, study_samples, group_column=group_column,
                                         reference_group=reference_group, pseudocount=pseudocount,
                                         fdr_method=fdr_method, alpha=alpha, min_prevalence=min_prevalence)
+    qc_frame = pd.DataFrame(qc)
+    control_table, control_qc = None, None
+    if roles_declared and feature == "taxonomy":
+        control_table, control_qc = _negative_control_evidence(samples, profiles, labels, qc_frame, identity["count_unit"])
     output = Path(output_dir).resolve()
     if any(output == Path(path) or output in Path(path).parents for path in samples["result_dir"]):
         raise ComparisonError("Comparison output must not replace a sample result directory or its parent")
@@ -350,9 +426,10 @@ def run_comparison(
     relative.to_csv(output / "relative_abundance.tsv", sep="\t", index_label="sample_id")
     pd.DataFrame({"feature_id": matrix.columns, "label": [labels[key] for key in matrix.columns]}).to_csv(
         output / "features.tsv", sep="\t", index=False)
-    qc_frame = pd.DataFrame(qc)
     qc_frame.to_csv(output / "sample_qc.tsv", sep="\t", index=False)
     samples.to_csv(output / "sample_sheet.tsv", sep="\t", index=False)
+    if control_table is not None:
+        control_table.to_csv(output / control_qc["table"], sep="\t", index=False)
     if statistics is not None:
         statistics["label"] = statistics["feature_id"].map(labels)
         statistics.to_csv(output / "group_tests.tsv", sep="\t", index=False)
@@ -365,7 +442,7 @@ def run_comparison(
     summary = {
         "analysis_type": "comparative_metagenomics", "research_use_only": True,
         "metaquest_version": __version__,
-        "sample_count": len(samples), "feature_count": len(matrix.columns), "feature": feature,
+        "sample_count": len(study_samples), "feature_count": len(matrix.columns), "feature": feature,
         "input_unit": "Bracken estimated counts" if feature == "taxonomy" else "summed gene TPM",
         "relative_denominator": "sum of all reported profile features per sample; unclassified/unassembled data excluded",
         "group_column": group_column, "statistics": method, "scipy_version": scipy_version,
@@ -381,8 +458,11 @@ def run_comparison(
             "Full term attribution can count a gene in multiple terms; term totals are not disjoint DNA copy counts.",
         ],
     }
+    if control_qc is not None:
+        summary["control_qc"] = control_qc
     from metaquest.reporting.comparison_report import write_comparison_report
 
-    write_comparison_report(output, relative, labels, qc_frame, distances, statistics, summary)
+    study_labels = {key: labels[key] for key in matrix.columns}
+    write_comparison_report(output, relative, study_labels, qc_frame, distances, statistics, summary, control_table)
     (output / "comparison_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return output / "comparison_summary.json"

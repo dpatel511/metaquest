@@ -106,6 +106,69 @@ offline HTML and source-data plots are exported. Relative profiles sum to one
 within reported features; unclassified/unassembled material is excluded.
 They are compositional, not absolute organism loads or gene copy numbers.
 
+## Cohort QC with technical controls
+
+For taxonomy comparisons, add a `sample_role` column and specify `sample`,
+`negative_control`, or `positive_control` on every row. Use `sample` for both
+case and biological control subjects. Leave group labels blank for technical
+controls. At least two study samples are required. Without `sample_role`, the
+command uses the original comparison behavior. Functional comparisons with
+technical controls are unsupported.
+
+```csv
+sample_id,result_dir,group,sample_role,batch,control_type
+S01,results/S01,case,sample,kit01,
+S02,results/S02,control,sample,kit01,
+E01,results/E01,,negative_control,kit01,extraction_blank
+L01,results/L01,,negative_control,kit01,library_blank
+M01,results/M01,,positive_control,kit01,mock
+```
+
+If supplied, `batch` must be populated on every row. Choose the batch identifier
+that corresponds to the controls, such as the extraction kit lot or processing
+plate. Without `batch`, all profiles share one unstratified summary. If supplied,
+`control_type` must be populated for every negative control. Different negative
+control types are summarized separately within each batch. These columns describe
+sample processing and do not adjust the statistical model.
+
+`sample_qc.tsv` shows every row, the recorded classifier input, the reported
+profile total, and inclusion in study matrices, plots, distances and formal tests.
+`control_taxa.tsv` lists stable taxon IDs with a positive Bracken estimate in at
+least one negative control in the relevant batch and control type. It shows
+detection counts and numbers profiled, maximum estimated counts, and maximum
+fractions of all classification input for negative controls and corresponding
+study samples. Each maximum is computed separately. Positive controls appear in
+sample QC. Positive-control taxa are not compared with expected mock composition.
+
+A completed control with a valid Bracken table, positive classification input,
+and zero assigned taxa counts in the profiled denominator. The report distinguishes
+that case from a batch with no negative controls. Missing tables, incomplete runs,
+incompatible provenance, or duplicate raw inputs are rejected. If upstream
+preprocessing or Bracken failed, the run is unavailable for this comparison.
+A blank with no reported taxa does not establish an absence of contamination.
+
+Detection refers to the configured Bracken rank and threshold. All-input
+fractions use each profile's own Kraken input denominator, including the
+unclassified fraction and after host filtering if enabled. They do not estimate
+absolute load. A taxon reported in a blank can also be present in study samples
+for biological, technical, or classification reasons. The QC report applies no
+contamination score, taxa removal, or multiple-testing correction. Formal study
+tests use the CLR transformation, prevalence filter, and BY/BH correction
+described below.
+
+Batch and control metadata follow concerns documented by [Salter et al.](https://doi.org/10.1186/s12915-014-0087-z),
+[STORMS](https://doi.org/10.1038/s41591-021-01552-x), and [Fierer et al.](https://doi.org/10.1038/s41564-025-02035-2).
+[decontam](https://doi.org/10.1186/s40168-018-0605-2) fits frequency and prevalence
+models with assumptions beyond this evidence report. Its maintainers describe
+[single-control limitations](https://github.com/benjjneb/decontam/issues/52)
+and [sparse processing batches](https://github.com/benjjneb/decontam/issues/27).
+[nf-core/ampliseq](https://github.com/nf-core/ampliseq/blob/master/docs/usage.md)
+separates results reporting from decisions to filter. Its amplicon workflow
+and the [MicrobIEM amplicon benchmark](https://pmc.ncbi.nlm.nih.gov/articles/PMC10666409/)
+do not supply thresholds for Bracken profiles. [nf-core/taxprofiler](https://nf-co.re/taxprofiler/2.0.1/docs/usage/faq-troubleshooting/)
+documents Bracken failures on fully unclassified input. Joining by taxon ID avoids
+the [identical-name merge problem](https://github.com/jenniferlu717/Bracken/issues/304).
+
 ## Exploratory tests for two independent groups
 
 ```bash

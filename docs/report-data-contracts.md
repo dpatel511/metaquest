@@ -84,6 +84,17 @@ minus reference median CLR, not an absolute fold change. `comparison_summary.jso
 records the actual transformation, pseudocount, prevalence filtering, test,
 contrast, FDR correction and alpha. Read its design assumptions and limitations.
 
+When taxonomy sheets declare `sample_role`, cohort-control QC adds
+`control_taxa.tsv` and `comparison_summary.json.control_qc` schema 1. Study
+matrices and `sample_count` cover study samples only. `sample_qc.tsv` and
+`source_files` include the technical controls. The TSV aligns by `taxonomy_id`
+within each batch and negative control type. For each cohort side it records
+positive detections, the number profiled, maximum Bracken estimated count, and
+maximum fraction of all classification input (0–1). A missing study side has
+zero profiled samples and blank maxima. The summary lists strata with no
+negative controls or no reported taxa, including strata absent from the TSV.
+See [cohort QC](screening-comparison.md#cohort-qc-with-technical-controls).
+
 `plots/composition.tsv` retains its display-label format; repeated labels are
 now disambiguated with feature IDs. New `plots/composition_by_id.tsv` is the
 machine-readable plotted top-feature matrix plus `Other features` remainder.

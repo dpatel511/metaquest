@@ -543,6 +543,7 @@ def create_parser():
         help='Compare complete MetaQuest results using a sample sheet',
         description=(
             'Align full taxonomy or functional profiles with provenance checks. '
+            'For taxonomy, declare sample_role and optional batch and control_type columns to report technical controls. '
             'Optionally test two independent groups on CLR relative abundances. '
             'Tests are exploratory and do not adjust for pairing or covariates. '
             'Nonconstant tied CLR profiles require at least 10 samples per group; '
@@ -551,7 +552,7 @@ def create_parser():
         formatter_class=CustomHelpFormatter,
     )
     parser_compare.add_argument('--sample-sheet', required=True, type=Path,
-                                help='CSV/TSV with sample_id, result_dir and optional group metadata')
+                                help='CSV/TSV with sample_id, result_dir and optional group and control metadata')
     parser_compare.add_argument('-o', '--output', default='comparison_results', help='New comparison output directory')
     parser_compare.add_argument('--force', action='store_true', help='Back up an existing output before comparing')
     parser_compare.add_argument('--feature', choices=('taxonomy', 'COG', 'KO', 'EC', 'GO'), default='taxonomy')
