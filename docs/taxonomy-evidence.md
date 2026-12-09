@@ -52,6 +52,15 @@ remain compatibility aliases. Their names do not prove a species rank or explain
 why classified input was excluded from the final Bracken profile. That remainder
 can include threshold-filtered taxa as well as higher-rank assignments.
 
+When Kraken2 reports all input as unclassified, MetaQuest checks that the
+report reconciles and that the unclassified total matches the FASTQ record
+count (pairs count as fragments). It preserves the native Kraken report and
+writes `bracken_report.tsv` and `taxonomy_evidence.tsv` with headers and zero
+taxon rows. `taxonomy_methods.json` and `analysis_metadata.json` record
+`bracken_status: skipped_no_classified_input`. The configured Bracken version
+and selected read-length model remain available for provenance. Malformed or
+inconsistent reports and Bracken failures on classified input still fail.
+
 Consolidated and taxonomy-stage HTML show up to 50 evidence rows with links to
 the complete TSV and methods JSON. Generic stage TSV/JSON retain all metrics and
 legacy aliases. Top-taxon limits and plot display thresholds do not filter the

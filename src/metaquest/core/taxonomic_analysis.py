@@ -4,6 +4,7 @@ Taxonomic Analysis Module — Kraken2/Bracken
 
 import gzip
 import re
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -57,20 +58,50 @@ def select_bracken_read_length(db_path: Path, observed: int) -> int:
 
 def parse_kraken_read_counts(report_path: Path) -> tuple[int, int, int]:
     """Return total, classified, and unclassified reads from a Kraken report."""
-    unclassified = 0
-    root_reads = 0
+    unclassified = root_reads = classified_direct = largest_clade = 0
+    unclassified_percent = None
+    seen = set()
     with Path(report_path).open(encoding="utf-8") as handle:
-        for line in handle:
+        for number, line in enumerate(handle, 1):
             fields = line.rstrip("\n").split("\t")
-            if len(fields) < 6:
-                continue
-            rank = fields[3].strip()
-            if rank == "U":
-                unclassified = int(fields[1])
-            elif rank == "R":
-                root_reads = int(fields[1])
+            try:
+                percent, clade, direct, rank, taxid, name = fields
+                if not all(re.fullmatch(r"[0-9]+", value) for value in (clade, direct, taxid)):
+                    raise ValueError
+                clade, direct, taxid = int(clade), int(direct), int(taxid)
+                percent = float(percent)
+                if (not 0 <= percent <= 100 or direct > clade or taxid in seen
+                        or not name.strip() or not re.fullmatch(r"(?:[URDKPCOFGS][0-9]*|-)", rank)
+                        or (taxid == 0) != (rank == "U") or (taxid == 1) != (rank == "R")):
+                    raise ValueError
+                if taxid == 0 and (direct != clade or name.strip() != "unclassified"):
+                    raise ValueError
+            except ValueError as exc:
+                raise ClassificationError(f"Malformed Kraken report at {report_path}:{number}") from exc
+            seen.add(taxid)
+            if taxid == 0:
+                unclassified, unclassified_percent = clade, percent
+            else:
+                classified_direct += direct
+                largest_clade = max(largest_clade, clade)
+                if taxid == 1:
+                    root_reads = clade
     total = root_reads + unclassified
+    if (not total or classified_direct != root_reads or largest_clade > root_reads
+            or (root_reads == 0 and unclassified_percent != 100)):
+        raise ClassificationError(f"Kraken report counts do not reconcile: {report_path}")
     return total, root_reads, unclassified
+
+
+def write_empty_bracken_report(output_dir: Path) -> Path:
+    """Write MetaQuest's header-only profile when Kraken classified no input."""
+    target = Path(output_dir) / "bracken_report.tsv"
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        handle.write("name\ttaxonomy_id\ttaxonomy_lvl\tkraken_assigned_reads\tadded_reads\t"
+                     "new_est_reads\tfraction_total_reads\n")
+    temporary.replace(target)
+    return target
 
 
 def run_kraken(
