@@ -21,8 +21,10 @@ th{background:#eff5f7}img{max-width:100%;height:auto;display:block;margin:auto}f
 pre{white-space:pre-wrap;overflow-wrap:anywhere}footer{color:var(--muted);padding:20px 0;font-size:12px}
 .workflow-status{white-space:nowrap}
 @media screen and (max-width:600px){main{padding:20px 14px}section{padding:16px}figure{padding:12px;overflow-x:auto}figure img{min-width:560px}}
+@media screen and (max-width:600px){.cohort-qc{min-width:560px}}
 @media print{body{background:white}main{padding:0}section,figure{break-inside:avoid}nav{display:none}}
 @media print{.taxonomy-evidence{min-width:0;font-size:9px}.taxonomy-evidence th,.taxonomy-evidence td{padding:5px 3px}}
+@media print{.cohort-qc th,.cohort-qc td{padding:6px}}
 """
 
 

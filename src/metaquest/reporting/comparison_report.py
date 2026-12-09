@@ -11,7 +11,7 @@ from metaquest.reporting.pages import figure_html, write_page
 from metaquest.reporting.plots import _save, _style
 
 
-def write_comparison_report(output, relative, labels, qc, distances, tests, summary):
+def write_comparison_report(output, relative, labels, qc, distances, tests, summary, control_table=None):
     plots = output / "plots"
     plots.mkdir(exist_ok=True)
     _style("colorblind")
@@ -54,9 +54,51 @@ def write_comparison_report(output, relative, labels, qc, distances, tests, summ
         {"metric": "Input values", "value": summary["input_unit"]},
         {"metric": "Method", "value": summary["statistics"]["method"]},
     ])
+    qc_link, qc_class = "", None
+    if control_table is not None:
+        fields = {"sample_id": "Sample", "sample_role": "Role", "batch": "Batch",
+                  "control_type": "Control type", "total_input": "Classifier input",
+                  "profile_total": "Bracken total", "included_in_study": "In study"}
+        qc = qc[[key for key in fields if key in qc]].rename(columns=fields)
+        qc["Role"] = qc["Role"].str.replace("_", " ")
+        qc["In study"] = qc["In study"].map({True: "Yes", False: "No"})
+        qc_link = '<p><a href="sample_qc.tsv">Download all sample QC fields (TSV)</a></p>'
+        qc_class = "cohort-qc"
     sections = [("Study overview", overview.to_html(index=False, escape=True)),
-                ("Sample quality and coverage", '<div class="scroll">' + qc.to_html(index=False, escape=True, na_rep="not run") + '</div>'),
+                ("Sample quality and coverage", qc_link + '<div class="scroll">' + qc.to_html(index=False, escape=True, na_rep="not run", classes=qc_class) + '</div>'),
                 ("Composition and distances", "".join(images))]
+    if control_table is not None:
+        control = summary["control_qc"]
+        strata = pd.DataFrame(control["strata"]).fillna("not supplied").rename(columns={
+            "batch": "Batch", "control_type": "Control type", "status": "Status",
+            "study_samples_profiled": "Study samples", "negative_controls_profiled": "Negative controls",
+            "taxa_reported": "Taxa reported",
+        })
+        strata["Status"] = strata["Status"].str.replace("_", " ")
+        shown = control_table.head(30)
+        detections = pd.DataFrame({
+            "Batch": shown["batch"].fillna("not supplied"),
+            "Control type": shown["control_type"].fillna("not supplied"),
+            "Taxon [ID]": shown["label"].astype(str) + " [" + shown["taxonomy_id"] + "]",
+            "Negative controls": shown["negative_controls_detected"].astype(str) + " / " + shown["negative_controls_profiled"].astype(str),
+            "Study samples": shown["study_samples_detected"].astype(str) + " / " + shown["study_samples_profiled"].astype(str),
+        })
+        detections.loc[shown["study_samples_profiled"] == 0, "Study samples"] = "unavailable"
+        table = ""
+        if not detections.empty:
+            table = ('<p>Showing up to 30 rows. Detection counts are shown as detected / profiled.</p>'
+                     '<div class="scroll" tabindex="0" aria-label="Taxon detections">'
+                     + detections.to_html(index=False, escape=True, classes="cohort-qc") + '</div>')
+        elif any(s["negative_controls_profiled"] for s in control["strata"]):
+            table = '<p>No taxa were reported in the supplied negative controls.</p>'
+        sections.insert(2, ("Negative-control taxonomy evidence",
+            f'<p>{html.escape(control["interpretation"])}</p>'
+            '<p>Study matrices and formal tests include only rows with the sample role. '
+            'The sample QC table shows every input and its inclusion status.</p>'
+            '<div class="scroll" tabindex="0" aria-label="Control coverage">'
+            + strata.to_html(index=False, escape=True, classes="cohort-qc") + '</div>'
+            '<p><a href="control_taxa.tsv">Download all negative-control taxon evidence (TSV)</a></p>'
+            + table))
     if tests is not None:
         effect = tests.assign(absolute_effect=tests["median_clr_difference"].abs()).nlargest(20, "absolute_effect")
         fig, ax = plt.subplots(figsize=(8, max(4, len(effect) * .28)))
